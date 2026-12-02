@@ -1,0 +1,313 @@
+# Hallazgos sobre las ROMs de Pokémon (GBA)
+
+Documento de trabajo con lo que se ha ido averiguando al construir
+`PokeEmpty` y su herramienta `rom2pack`, que extrae packs de contenido
+desde cualquier ROM de Pokémon (cualquier idioma, cualquier compilación).
+
+El objetivo es que este framework pueda leer esas ROMs **sin** conocer de
+antemano el idioma ni la compilación, que es justo lo que hacia falta para
+generar los packs de `PokeEmpty`.
+
+Todo lo que hay aqui son **hechos medidos** sobre ROMs reales (16 MB, region
+JAP / USA / ESP / ITA / FRA / DEU), no suposiciones.
+
+---
+
+## 1. Cabecera de la ROM
+
+Los datos que nos interesan estan en los primeros bytes:
+
+| Offset | Qué es |
+|---|---|
+| `0x00..0x03` | punto de entrada (branch) |
+| `0xA0..0xAB` | título (ASCII, 12 bytes) |
+| `0xAC..0xAF` | **código de juego**: `BPEE` (Emerald), `BPRE` (FireRed), `BPGE` (LeafGreen), `BPRS`/`BPGS` (ES), `BPEF`/`BPRF`/`BPGF` (FR), `BPEI`/`BPRI`/`BPGI` (IT), `BPED`/`BPRD`/`BPGD` (DE), `BPEJ`/`BPRJ`/`BPGJ` (JA) |
+| `0x104` | **código de idioma**: `1`=JA, `2`=EN, `3`=FR, `4`=IT, `5`=DE, `6`=KO, `7`=ES |
+
+El código de idioma es la clave: sin él, el escáner de texto no sabe qué
+bytes son imprimibles.
+
+> Nota: el punto de entrada a `0x00` **no** es el punto de entrada real. En
+> las ROMs de Pokémon el header apunta a la rutina de arranque; el código
+> real empieza en `0x08000000` en modo **ARM**, y salta a Thumb más
+> adelante. Un emulador que arranque en Thumb desde el header se queda
+> colgado (`SWI: 0`).
+
+---
+
+## 2. Charsets de texto
+
+El texto **no** es ASCII: usa un charset propio. Los rangos que importan:
+
+| Bytes | Qué son |
+|---|---|
+| `0x00` | espacio |
+| `0x01..0x2B` | **acentos y signos** (A mayúscula acentuada, N con tilde, a acentuada, `¿`, `¡`...) |
+| `0x35`, `0x36` | `=`, `;` |
+| `0x51..0x5D` | `¿`, `¡` y signos |
+| `0x68`, `0x6F` | `a` con circunflejo, `i` con tilde |
+| `0x79..0x7C` | flechas |
+| `0x84..0x86` | super/subíndices |
+| `0xA1..0xAA` | dígitos `0`-`9` |
+| `0xAB..0xD4` | `A`-`Z` |
+| `0xD5..0xEE` | `a`-`z` |
+| `0xF0..0xFB` | `:` `;` `!` `?` `.` `-` `/` `'` `"` `(` `)` `[` `]` |
+| `0xFF` | fin de cadena |
+
+### El detalle que rompe todo
+
+**El rango `0x01..0x2B` es obligatorio.** Si el escáner lo ignora, las cadenas
+en español, italiano, francés y alemán se **truncan en el primer carácter
+acentuado**, y las tablas dejan de detectarse bien. Es la causa de que
+muchas herramientas aparentemente "no funcionen" con ROMs no inglesas.
+
+### Charset japonés
+
+Las ROMs japonesas usan **otro charset** (el del juego original, anterior a
+la internacionalización):
+
+| Bytes | Qué son |
+|---|---|
+| `0x01..0x50` | hiragana (80 caracteres) |
+| `0x51..0xA0` | katakana (80 caracteres) |
+| `0xAB..0xB0` | puntuación japonesa (`。`, `！`, `？`, `ー`...) |
+| `0xBB..0xEE` | igual que en occidente |
+
+Las cadenas japonesas **no contienen ni una letra latina**. Si el escáner
+exige una letra para dar por válida una cadena, no detecta nada: la
+cobertura del japonés cae del 60% al 12%.
+
+Solución: parametrizar el escáner por idioma (el byte `0x104` lo dice) y
+considerar "letra" a las kana cuando el idioma es japonés.
+
+---
+
+## 3. Las tablas de texto
+
+El texto se referencia desde el código mediante **punteros absolutos** a
+`0x08000000 + offset`. Las tablas son arrays de esos punteros.
+
+Para encontrar el texto de una ROM **sin ROM de referencia**:
+
+1. Escanear byte a byte buscando cadenas (bytes imprimibles + `0xFF`).
+2. Buscar **grupos de punteros consecutivos** que apunten a texto.
+3. Un grupo de ≥2 punteros es una tabla.
+
+Los punteros son la clave: leer el puntero en la **misma posición** del
+código de otra ROM lleva directamente al texto de esa ROM, aunque la zona de
+datos se haya desplazado por el idioma. Es el mismo mecanismo que usa
+`PokeEmpty`.
+
+**Lo que NO funciona**: alinear dos ROMs por offset fijo. La zona de datos
+se mueve, y el desplazamiento **no es global**: en Emerald, el desplazamiento
+de una sub-zona es `+0x6264` y el de la siguiente `+0x2ADC`. No hay un
+offset único que valga para todo.
+
+### Emparejar tablas entre idiomas
+
+Para emparejar la tabla *i* de la ROM de referencia con la tabla *j* de la
+ROM del usuario, el índice por sí solo no es fiable (el escáner detecta
+sub-tablas de longitudes distintas según el idioma). Lo que funciona es un
+**alineamiento de secuencias** (Needleman-Wunsch) usando:
+
+- el **número de entradas** como rasgo principal,
+- los **hashes coincidentes** como refuerzo.
+
+Con eso se emparejan 281/281 tablas en Emerald y 168/172 en FireRed.
+
+---
+
+## 4. Compresión: el detalle que rompe la comparación de gráficos
+
+Parte del contenido está comprimido. Los formatos:
+
+### LZ77 (`LZ77UnCompVram`)
+
+```
+[0x10][tamaño 3 bytes, little endian][bloques de 8 flags]
+```
+
+- Un byte `flags` contiene 8 bits, del bit alto al bajo.
+- Bit a `1`: referencia hacia atrás. Siguen 2 bytes:
+  - `longitud = (byte0 >> 4) + 3`
+  - `distancia = ((byte0 & 0xF) << 8 | byte1) + 1`
+- Bit a `0`: un byte literal.
+
+### RLE (`RLEUnCompVram`)
+
+```
+[0x30][tamaño 3 bytes][órdenes]
+```
+
+- Byte de orden con el bit alto a `1`: repetir el siguiente byte
+  `(flags & 0x7F) + 3` veces.
+- Con el bit alto a `0`: copiar `(flags & 0x7F) + 1` bytes literales.
+
+### Por qué esto importa
+
+**El contenido descomprimido es idéntico en todos los idiomas. Los bytes
+comprimidos NO lo son.** El compressor elige las referencias según lo que
+tiene alrededor, así que el mismo gráfico sale con bytes distintos en cada
+ROM.
+
+Medido sobre Emerald EN vs DE: **4694 de 4780 bloques LZ77 (98%)** tienen
+contenido byte a byte idéntico. Los 86 que difieren son gráficos que cambian
+con el idioma.
+
+**Conclusión: el ancla para emparejar gráficos entre idiomas es el hash del
+contenido *descomprimido*, nunca el de los bytes comprimidos.**
+
+### Trampa: el byte `0x30`
+
+El byte `0x30` (cabecera RLE) aparece **también** en los tiles 4bpp sin
+comprimir. Si se interpreta como RLE wherever aparece:
+
+- se generan miles de falsos positivos,
+- y se **tapan bloques LZ77 legítimos** que están justo detrás.
+
+Medido: con RLE activo se detectan 3590 bloques; solo con LZ77, **4780**.
+Por eso el escáner de bloques debe recorrer **solo LZ77**, y el RLE buscarlo
+puntualmente cuando haga falta.
+
+---
+
+## 5. Gráficos: cómo localizarlos en cualquier idioma
+
+Los assets (sprites, paletas, tilemaps) se localizan en **tres fases**:
+
+### Fase 1 — hash del contenido lógico
+
+Se recorren los bloques comprimidos de la ROM, se descomprimen y se compara
+el hash del contenido con el del perfil. Es el ancla exacta.
+
+Además, en los ROMs japoneses el contenido se guarda **sin comprimir**
+(433 de 497 assets de FireRed aparecen byte a byte idénticos en JA), así que
+también hay que probar la búsqueda **por bytes crudos**.
+
+### Fase 2 — delta respecto a un vecino
+
+Los assets mantienen **su orden y sus distancias** dentro de la zona de
+datos. Si un asset está en `X`, el siguiente está en `X + delta`.
+
+Sirve para los gráficos **cambian con el idioma** (el texto dibujado en
+pantalla, las banderas): su contenido no coincide, pero su posición sí.
+
+### Lo que NO sirve: los punteros del código
+
+Un puntero a un asset está en la **zona de datos**, no en el código. Y la
+zona de datos se mueve entre idiomas, así que el puntero no sirve como ancla.
+Medido: solo 10 de 276 assets se localizaban bien por puntero.
+
+### Cobertura medida
+
+Sobre 20 combinaciones de juego e idioma (3 juegos × hasta 6 idiomas):
+
+| Juego | EN | ES | FR | IT | DE | JA |
+|---|---|---|---|---|---|---|
+| Emerald | 278 | 277 | 277 | 276 | 276 | 272 |
+| FireRed | 496 | 494 | 493 | 494 | 494 | 482 |
+| LeafGreen | 496 | 494 | 494 | 494 | 494 | 483 |
+
+Sobre 497 assets del perfil de FireRed: **482-496 localizados** según el
+idioma.
+
+---
+
+## 6. Los tamaños de los símbolos
+
+Cuando los tamaños vienen de una tabla de símbolos (`.map` de GNU ld, o el
+`.sym` de un decomp), el tamaño dado es **la distancia hasta el siguiente
+símbolo**: incluye el **relleno de alineación**.
+
+Ese relleno hay que quitarlo, porque:
+
+- no es contenido,
+- hace que el hash no coincida con el del asset real.
+
+El tamaño real se deduce del tipo de recurso:
+
+| Sufijo | Alineación | Por qué |
+|---|---|---|
+| `_Gfx`, `_Tiles`, `_Tile`, `_Bitmap`, `_Img` | 32 | un tile 4bpp son 32 bytes |
+| `_Pal`, `_Palette` | 32 | 16 colores de 16 bits |
+| `_Tilemap`, `_Map` | 2 | cada entrada son 2 bytes |
+| otros | 4 | alineación general |
+
+**Cuidado con los assets comprimidos**: ahí el tamaño del símbolo **es** el
+tamaño comprimido (no hay relleno), y el tamaño real del contenido lo dice
+la cabecera del bloque. Recortar el tamaño comprimido rompe la
+descompresión.
+
+---
+
+## 7. Fuentes de símbolos disponibles
+
+Para no depender de un decomp concreto, hay dos fuentes equivalentes:
+
+### a) El `.map` de un build (GNU ld)
+
+```
+.rodata        0x082e8510   0x923050
+ .rodata      0x082e8704   0x98b28 src/anim_mon_front_pics.o
+                0x082e8704                gMonFrontPic_CircledQuestionMark
+                0x082e8a3c                gMonFrontPic_Bulbasaur
+```
+
+El tamaño de un símbolo es la distancia hasta el siguiente, dentro de la
+misma sección.
+
+Cuidado: el `.map` mezcla **direcciones de RAM** (`0x02xxxxxx`, `0x03xxxxxx`)
+con las de ROM (`0x08xxxxxx`). Solo sirven las de ROM, y solo las que no
+están en `.text` (eso es código).
+
+### b) Las tablas de símbolos de un recompilador
+
+`FireRedLeafGreenRecomp` trae en `variants/<juego>/symbols/`:
+
+| Fichero | Contenido |
+|---|---|
+| `all_symbols.tsv` | `addr  size  region  kind  mode  name` (50810 líneas) |
+| `imported_data_symbols.tsv` | `addr  region  size  name` |
+| `imported_symbols.tsv` | funciones |
+
+La ventaja: apuntan al **ROM retail**, no a un build recompilado. Los
+assets están **exactamente** donde los dice la tabla (506 de 506 verificados
+en FireRed).
+
+---
+
+## 8. El perfil: qué es y por qué es distribuible
+
+El perfil de un juego es la **plantilla** que mantiene los identificadores
+estables entre idiomas:
+
+```
+Perfil
+├── game, game_code, language, language_id
+├── strings[]      hash de cada cadena (FNV-1a de 64 bits)
+├── references[]   posición del puntero -> índice de la cadena
+├── tables[]       índice de tabla -> índices de sus cadenas
+└── assets[]       nombre, hash del contenido, tamaño, offset
+```
+
+**No contiene contenido**: solo hashes, índices y posiciones. Por eso se puede distribuir sin problema de derechos: es la receta, no el contenido.
+
+De ahí sale la tabla global `strings/all`: todos los textos del perfil con el
+**mismo índice** en cualquier idioma, para que el motor pueda usar también
+los textos que el juego no tiene en tablas (a los que el código apunta con
+un puntero suelto).
+
+---
+
+## 9. Pendiente
+
+- [ ] Los 15 assets que faltan en japonés (FireRed/LeafGreen) son
+      `sPokeball_Gfx`, `sLinkMon_Pal`, `sGbaScreen_Gfx` y otros parecidos:
+      hay que ver por qué no se localizan.
+- [ ] El reparto de los assets en las ROMs japonesas es distinto: el bloque de
+      datos está en otra zona y con otra alineación.
+- [ ] Falta el audio (música y efectos): mismo mecanismo de bloques, otro
+      formato.
+- [ ] Falta cobertura completa en las tablas de 1-2 entradas (sub-tablas).
+- [ ] Automatizar la generación del perfil a partir de las ROMs del usuario,
+      sin necesitar los decomps.
