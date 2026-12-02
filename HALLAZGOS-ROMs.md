@@ -213,7 +213,75 @@ idioma.
 
 ---
 
-## 6. Los tamaños de los símbolos
+## 6. El audio: el bytecode MPlayDef
+
+El audio **no cambia con el idioma**: las mismas canciones, los mismos
+efectos. Por eso se localiza por **estructura**, no por hash.
+
+### La tabla de canciones
+
+Es un array de entradas de **8 bytes**:
+
+```text
+  u32 puntero a la cancion
+  u16 reproductor (0 = BGM, 1..3 = efectos)
+  u16 id
+```
+
+En Emerald: 609 entradas. La tabla **no tiene por que estar alineada a 8
+bytes**: en la version inglesa esta en `0x6B49F8` y en la **`0x6C5BE4`** en la
+aleman. Si se busca avanzando de 8 en 8 bytes, la tabla no aparece: hay que
+avanzar de 4 en 4.
+
+Ademas hay entradas que apuntan a canciones **vacias** (`NumTrks = 0`): no
+aportan contenido pero no deben romper el grupo.
+
+### La cabecera de la cancion
+
+```text
+  u8  NumTrks    numero de pistas
+  u8  NumBlks    numero de bloques de patron
+  u8  Priority
+  u8  Reverb
+  u32 grupo de voces
+  u32[NumTrks] punteros a las pistas
+```
+
+### El bytecode de una pista
+
+| Byte | Que es | Bytes que consume |
+|---|---|---|
+| `0x00..0x7F` | tono o velocidad | 1 |
+| `0x80..0xB0` | espera (`W00`..`W96`) | 1 |
+| `0xB1` | `FINE`: **termina la pista** | 1 |
+| `0xB2..0xCE` | comando con un parametro (`GOTO`, `PATT`, `PRIO`, `TEMPO`, `KEYSH`...) | 2 |
+| `0xCF..0xFF` | comando de nota: tono + velocidad | 3 |
+
+### Las tres trampas
+
+1. **El `0x00` no termina la pista.** Es un comando valido (el `KEYSH 0` con
+   el que empiezan muchas pistas). Lo que termina la pista es el comando
+   **`FINE`** (0xB1).
+2. **El final de la pista no siempre es el `FINE`.** Hay pistas que acaban
+   con un `GOTO` que salta a otro sitio. El final "de verdad" lo marca el
+   **comienzo de la siguiente pista**: las pistas van seguidas en la zona de
+   datos.
+3. **La tabla no esta alineada a 8 bytes** (ver arriba).
+
+### Lo que se midio
+
+| juego | canciones | pistas |
+|---|---|---|
+| Emerald | 609 | 2082 |
+| FireRed | 346 | 1061 |
+| LeafGreen | 346 | 1061 |
+
+El mismo numero en todos los idiomas (el audio es el mismo), lo que confirma
+que la localizacion por estructura es la correcta.
+
+---
+
+## 7. Los tamaños de los símbolos
 
 Cuando los tamaños vienen de una tabla de símbolos (`.map` de GNU ld, o el
 `.sym` de un decomp), el tamaño dado es **la distancia hasta el siguiente
@@ -240,7 +308,7 @@ descompresión.
 
 ---
 
-## 7. Fuentes de símbolos disponibles
+## 8. Fuentes de símbolos disponibles
 
 Para no depender de un decomp concreto, hay dos fuentes equivalentes:
 
@@ -276,7 +344,7 @@ en FireRed).
 
 ---
 
-## 8. El perfil: qué es y por qué es distribuible
+## 9. El perfil: qué es y por qué es distribuible
 
 El perfil de un juego es la **plantilla** que mantiene los identificadores
 estables entre idiomas:
@@ -299,15 +367,17 @@ un puntero suelto).
 
 ---
 
-## 9. Pendiente
+## 10. Pendiente
 
 - [ ] Los 15 assets que faltan en japonés (FireRed/LeafGreen) son
       `sPokeball_Gfx`, `sLinkMon_Pal`, `sGbaScreen_Gfx` y otros parecidos:
       hay que ver por qué no se localizan.
 - [ ] El reparto de los assets en las ROMs japonesas es distinto: el bloque de
       datos está en otra zona y con otra alineación.
-- [ ] Falta el audio (música y efectos): mismo mecanismo de bloques, otro
-      formato.
+- [ ] Los efectos de sonido (`se_*`) se localizan, pero las pistas muy
+      cortas se confunden a veces con las de una cancion.
 - [ ] Falta cobertura completa en las tablas de 1-2 entradas (sub-tablas).
 - [ ] Automatizar la generación del perfil a partir de las ROMs del usuario,
       sin necesitar los decomps.
+- [ ] Los **patrones** (`PATT`/`PEND`): son bloques de musica reutilizables
+      que hay que resolver como referencias, no como datos.
