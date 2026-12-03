@@ -394,12 +394,51 @@ Lo bueno de esto: los **datos de los mapas son los mismos en todos los
 idiomas** (solo cambian las direcciones). Asi que un perfil generado de una
 ROM sirve para las demas.
 
-#### El tamano de los tiles (lo que falta)
+#### El tamano de los tiles: se deduce por el FORMATO
 
 De la cabecera del tileset se sabe **donde** estan los tiles y las paletas,
-pero no **cuanto miden**. Los tiles son bloques de 16 tiles (32 bytes cada
-uno, 4bpp), y cuantos bloques tiene lo dice la tabla de bloques del
-tileset. Ese es el dato que falta para cerrar los graficos.
+pero no **cuanto miden**. Se deduce del formato, sin adivinar:
+
+- Un tile 4bpp son **32 bytes** (16 pixeles, 4 bits por pixel).
+- Un **bloque** son **16 tiles**: o sea **512 bytes**.
+- El puntero a los tiles de la cabecera es en realidad la **tabla de
+  bloques**: un array de punteros. Se cuenta hasta que uno deja de ser un
+  puntero, y ese es el numero de bloques.
+
+Asi el tamaño de los tiles es **exacto**: `bloques * 512`.
+
+Y el layout real (el del decomp, `struct Tileset`):
+
+```
+  u8  isCompressed
+  u8  isSecondary
+  u8  , u8
+  u32 puntero a los tiles (la tabla de bloques)
+  u32 puntero a las paletas
+  u32 puntero a los metatiles
+  u32 puntero a los atributos de metatile
+  u32 callback
+```
+
+Y el de `struct MapLayout`:
+
+```
+  s32 width
+  s32 height
+  u16 *border
+  u16 *map
+  Tileset *primaryTileset
+  Tileset *secondaryTileset
+```
+
+#### El mismo truco que usa el framework para el lado de las imagenes
+
+En `BloqueImagen.GetLadoBmp` el lado de la imagen se deduce de los bytes
+descomprimidos: `sqrt(longitud / 32) * 8`. O sea, **el final se deduce del
+formato del dato**, no de donde acaba el siguiente.
+
+Es la misma idea: el tamano de un recurso no se busca, se **deduce** de las
+reglas de su formato.
 
 ### La forma del contenido
 
