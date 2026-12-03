@@ -319,11 +319,87 @@ Medido con el retail en ingles, comparando con el manifiesto del decomp:
 |---|---|---|
 | tablas de punteros | 24% | 66% |
 | forma del contenido (paletas, tilemaps) | 93% | 63% |
-| **las dos juntas** | **93%** | **63%** |
+| **los mapas** (tilemaps) | 91% | **66%** |
+
+Los tilemaps de los mapas tienen el tamaño **exacto** por construccion (no
+es una heuristica): salen del ancho y alto del mapa.
 
 Las tablas de punteros no bastan solas: muchisimos assets (los sprites de
 los Pokemon, las paletas sueltas) los referencia un **un solo** puntero, y
 eso no forma tabla. Pero cuando hay tabla, el tamaño es exacto.
+
+### Los mapas: la via que da los tamaños EXACTOS
+
+Adivinar el tamaño de un tilemap por su contenido (parecen pares de bytes)
+falla a menudo: puede que despues haya mas bytes que tambien encajen.
+
+La via buena es la **estructura del juego**: los **map headers** apuntan a
+los datos de cada mapa, y esos datos dicen el **ancho** y el **alto** en
+tiles. Asi que el tilemap son `ancho * alto` entradas de 2 bytes: **exacto**.
+
+#### El formato
+
+**Map header** (uno por mapa, en una tabla de punteros):
+
+```
+  u32 puntero a los datos del mapa
+  u32 puntero a los sprites
+  u32 puntero a los scripts
+  u32 puntero a las conexiones
+  u16 cancion
+  u16 indice del mapa
+  u8  nombre
+  u8  destello, u8 clima, u8 tipo
+  ...
+```
+
+**Datos del mapa**:
+
+```
+  u32 ancho (en tiles)
+  u32 alto (en tiles)
+  u32 puntero al borde
+  u32 puntero al tilemap
+  u32 puntero al tileset global
+  u32 puntero al tileset local
+  ...
+```
+
+**Cabecera de tileset** (la que da los graficos y las paletas):
+
+```
+  u8  comprimido
+  u8  primario
+  u8  , u8
+  u32 puntero a los tiles
+  u32 puntero a las paletas
+  u32 puntero a los bloques
+  u32 puntero al comportamiento
+  u32 puntero a la animacion
+```
+
+#### Como se localizan los map headers
+
+Por **estructura**, sin ningun offset fijo:
+
+1. Se recorren los punteros de la ROM.
+2. Uno es un map header si sus 4 primeros campos son punteros validos, su
+   cancion e indice son razonables, y su puntero a los datos da un mapa con
+   ancho y alto **sensatos** (1..256).
+
+Medido en el Emerald retail: **465 map headers** (la tabla tiene 552
+entradas) y **374 tilemaps** con el tamaño exacto.
+
+Lo bueno de esto: los **datos de los mapas son los mismos en todos los
+idiomas** (solo cambian las direcciones). Asi que un perfil generado de una
+ROM sirve para las demas.
+
+#### El tamano de los tiles (lo que falta)
+
+De la cabecera del tileset se sabe **donde** estan los tiles y las paletas,
+pero no **cuanto miden**. Los tiles son bloques de 16 tiles (32 bytes cada
+uno, 4bpp), y cuantos bloques tiene lo dice la tabla de bloques del
+tileset. Ese es el dato que falta para cerrar los graficos.
 
 ### La forma del contenido
 
