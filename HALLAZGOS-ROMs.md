@@ -49,12 +49,18 @@ El texto **no** es ASCII: usa un charset propio. Los rangos que importan:
 | `0x79..0x7C` | flechas |
 | `0x84..0x86` | super/subíndices |
 | `0xA1..0xAA` | dígitos `0`-`9` |
-| `0xAB..0xD4` | `A`-`Z` |
+| `0xAB..0xB0` | símbolos (`¡`, `¿`, `…`, ...) |
+| `0xBB..0xD4` | `A`-`Z` |
 | `0xD5..0xEE` | `a`-`z` |
 | `0xF0..0xFB` | `:` `;` `!` `?` `.` `-` `/` `'` `"` `(` `)` `[` `]` |
 | `0xFF` | fin de cadena |
 
 ### El detalle que rompe todo
+
+**El charset retail es más ancho que el del decomp.** Empieza en `0xA1`, no en
+`0xBB`: los símbolos `0xAB..0xB0` (`¡`, `¿`, ...) son válidos. Si empiezas en
+`0xBB`, el **item 0** de la tabla de items se pierde (su nombre usa `0xAC`) y
+con él se cae la tabla entera.
 
 **El rango `0x01..0x2B` es obligatorio.** Si el escáner lo ignora, las cadenas
 en español, italiano, francés y alemán se **truncan en el primer carácter
