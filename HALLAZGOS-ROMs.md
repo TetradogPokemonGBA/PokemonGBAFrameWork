@@ -213,7 +213,142 @@ idioma.
 
 ---
 
-## 6. El audio: el bytecode MPlayDef
+## 6. Descubrir el contenido sin decomp: el metodo de las huellas
+
+Para una **compilacion** o un **ROM hack** no hay decomp: no hay nombres de
+simbolos ni tamanos. Hay que **deducirlo** de la ROM.
+
+### La idea
+
+Un asset se detecta por **dos señales** que se refuerzan:
+
+1. **Un puntero lo referencia.** Los assets (graficos, paletas, tilemaps) se
+   referencian desde el codigo con punteros absolutos, igual que las tablas
+   de texto. El puntero dice *donde* esta el asset.
+2. **El asset tiene forma.** Su contenido lo delata:
+   - una **paleta**: 32 bytes (16 colores de 16 bits) con los bits de alfa
+     (el bit 15) iguales en todos los colores;
+   - un **tilemap**: pares de bytes con el indice de tile en 10 bits
+     (bits 0-9) y unos flags;
+   - un **grafico**: multiplos de 32 bytes (un tile 4bpp son 32 bytes).
+
+### El tamano
+
+Los assets van **seguidos** en la zona de datos: el final de uno es donde
+empieza el siguiente. Asi que el tamano es la distancia hasta el siguiente
+asset.
+
+Los assets de una tabla (los 412 sprites de los Pokemon, las 126 paletas,
+los 1537 textos) suelen tener **todos** el mismo tamano, y ese tamano se usa
+para el ultimo de la cadena.
+
+### Lo que se midio
+
+Comparando el descubrimiento con el manifiesto del decomp (Emerald ingles):
+
+| medida | valor |
+|---|---|
+| assets localizados | **93%** (382 de 411) |
+| ...con el tamano exacto | 63% |
+| paletas | 114 de 126 |
+| tilemaps | 33 |
+
+Y sobre el *Emerald (J)(Independent)* (una compilacion, sin decomp):
+
+| medida | valor |
+|---|---|
+| tablas de texto | 1537 (el oficial tiene 281) |
+| assets | 34068 |
+| pistas de audio | 2033 |
+
+### La trampa: la zona de datos NO se deduce por densidad
+
+La primera idea era "la zona de datos es donde hay mas punteros". **No
+funciona**: la zona de *codigo* tiene mas punteros que la de datos (cada
+funcion referencia tablas y cadenas). Medido: la ventana mas densa esta en
+`0x00300000` (codigo) y los assets estan en `0x0DC0000`.
+
+Lo que si funciona es la **forma del contenido**: se recorren los punteros y
+se ve que el target tiene forma de asset. Sin ninguna zona beforehand.
+
+### Sin offsets fijos
+
+Todo el proceso usa solo:
+
+- la base de la ROM en el espacio de la GBA (`0x08000000`), que es una
+  direccion del *hardware*, no un offset del fichero;
+- la cabecera (`0xAC` codigo de juego, `0x104` idioma), que es del hardware.
+
+Ningun offset del contenido. Por eso funciona igual con una compilacion.
+
+### El byte identificador: donde NO sirve
+
+El framework usa un puntero con **byte identificador** (el cuarto byte es
+`0x08` para ROMs de 16 MB y `0x09` para las de 32 MB). Es un invento para
+poder **reescribir** una ROM: asi se distingue un puntero de un dato.
+
+**El retail NO lo usa.** Medido: un puntero real del retail a
+`0x00C08230` se guarda como `30 82 C0 08`... que no aparece en la ROM. El
+retail guarda punteros **normales**, con la base dentro del valor.
+
+O sea: para **leer** una ROM hay que buscar los valores en el rango
+`0x08000000..0x08FFFFFF`. El byte identificador solo sirve para escribir.
+
+Conviene anotarlo, porque es facil adaptsarlo sin querer y entonces el
+descubrimiento de assets no encuentra nada.
+
+### Las tablas de punteros
+
+Una tabla de punteros es una secuencia de punteros **seguidos**. Se cuenta
+cuantos tiene avanzando de 4 en 4 bytes mientras el valor siga siendo un
+puntero.
+
+Los assets de una tabla van **juntos** en la ROM: el final de uno es donde
+empieza el siguiente. Asi que la tabla da el tamaño de cada asset:
+
+```
+off = punteros[i]
+size = punteros[i + 1] - off
+```
+
+Es el metodo mas fiable de todos: no hay heuristicas.
+
+Medido con el retail en ingles, comparando con el manifiesto del decomp:
+
+| metodo | assets localizados | tamaño exacto |
+|---|---|---|
+| tablas de punteros | 24% | 66% |
+| forma del contenido (paletas, tilemaps) | 93% | 63% |
+| **las dos juntas** | **93%** | **63%** |
+
+Las tablas de punteros no bastan solas: muchisimos assets (los sprites de
+los Pokemon, las paletas sueltas) los referencia un **un solo** puntero, y
+eso no forma tabla. Pero cuando hay tabla, el tamaño es exacto.
+
+### La forma del contenido
+
+Lo que si funciona para lo que no esta en tablas:
+
+- **Paleta**: 32 bytes (16 colores de 16 bits) con los bits de alfa iguales
+  en todos los colores. Y ademas con **varios colores distintos** (si no,
+  seria un bloque de ceros, que aparece por todas partes).
+- **Tilemap**: pares de bytes con el indice de tile en 10 bits.
+- **Grafico**: multiplos de 32 bytes.
+
+### El rendimiento
+
+Con 34000 assets, hay que tener cuidado con dos cosas:
+
+1. **No descomprimir en bucle.** Un asset comprimido se descomprime entero.
+   Con un cache, se descomprime una vez por bloque.
+2. **No recorrer la ROM entera por asset.** El indice de bloques (hash de los
+   primeros bytes -> offsets) se construye **una vez** y se consulta.
+
+Medido: de 6 minutos a 6 segundos con las dos optimizaciones.
+
+---
+
+## 7. El audio: el bytecode MPlayDef
 
 El audio **no cambia con el idioma**: las mismas canciones, los mismos
 efectos. Por eso se localiza por **estructura**, no por hash.
@@ -281,7 +416,7 @@ que la localizacion por estructura es la correcta.
 
 ---
 
-## 7. Los tamaños de los símbolos
+## 8. Los tamaños de los símbolos
 
 Cuando los tamaños vienen de una tabla de símbolos (`.map` de GNU ld, o el
 `.sym` de un decomp), el tamaño dado es **la distancia hasta el siguiente
@@ -308,7 +443,7 @@ descompresión.
 
 ---
 
-## 8. Fuentes de símbolos disponibles
+## 9. Fuentes de símbolos disponibles
 
 Para no depender de un decomp concreto, hay dos fuentes equivalentes:
 
@@ -344,7 +479,7 @@ en FireRed).
 
 ---
 
-## 9. El perfil: qué es y por qué es distribuible
+## 10. El perfil: qué es y por qué es distribuible
 
 El perfil de un juego es la **plantilla** que mantiene los identificadores
 estables entre idiomas:
@@ -367,7 +502,7 @@ un puntero suelto).
 
 ---
 
-## 10. Pendiente
+## 11. Pendiente
 
 - [ ] Los 15 assets que faltan en japonés (FireRed/LeafGreen) son
       `sPokeball_Gfx`, `sLinkMon_Pal`, `sGbaScreen_Gfx` y otros parecidos:
@@ -381,3 +516,5 @@ un puntero suelto).
       sin necesitar los decomps.
 - [ ] Los **patrones** (`PATT`/`PEND`): son bloques de musica reutilizables
       que hay que resolver como referencias, no como datos.
+- [ ] Afinar los falsos positivos del descubrimiento de assets: el tamano de
+      un tilemap puede cortar el asset por la mitad.
